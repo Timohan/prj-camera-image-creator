@@ -38,6 +38,15 @@ private:
     // shows if the camera objects are shown or hidden (key c)
     TgRectangle m_camerasBackground;
     TgTextfield m_camerasText;
+    // sub-surface of the picked pixel and its geometry (2 rows: center and normal or axis, corners or where the visible
+    // part begins and ends), hidden if there is none
+    TgRectangle m_subSurfaceBackground;
+    TgTextfield m_subSurfaceText;
+    TgRectangle m_geometryBackground1;
+    TgTextfield m_geometryText1;
+    TgRectangle m_geometryBackground2;
+    TgTextfield m_geometryText2;
+    void updateSubSurfaceText();
 
     void updateHiddenText();
     void updateCamerasText();

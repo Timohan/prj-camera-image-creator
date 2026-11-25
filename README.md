@@ -342,6 +342,32 @@ Examples:
 
 "<x>/<y> Sky" means no surface at that pixel, "Distance: N/A" is outside of the image of the camera object view.
 
+## Sub-surface of a pixel
+Below the label the click shows the sub-surface of the pixel (the same as `prj-camera-image-learner --subSurfaces`,
+src/network/sub_surface.h) and its geometry in meters (world x right, y up, z forward, the floor is y = 0):
+
+| Sub-surface | Of | Geometry |
+|---|---|---|
+| side wall +x, -x, +y, -y, +z or -z | a flat face of a cube (its own axes) | center, normal and the corners of the face above the floor, a corner "(cut)" is where the floor cuts the face (a face partly under the floor has 3-5 corners) |
+| curved wall | the side of a cylinder | radii, height, the visible angles around the axis (0 is +z of the object, positive turns to +x), center, axis, radius directions, where the visible part begins and ends (bottom - top) |
+| cone wall | the side of a cone | the same as a curved wall, the center is the center of the base |
+| round wall | an end of a cylinder or the base of a cone | radii, center, normal, radius directions, the visible angles, where the floor cuts it |
+| ball | a ball (ellipsoid) | the 3 radii, center, their directions, the visible angles and heights |
+| free-form | a car or a person | its box: center and size |
+| floor | the ground | |
+
+For example:
+
+    Sub-surface: curved wall of the cylinder (surface 82): radii 0.42/0.17 m, height 0.43 m, visible 104-275 degrees, cut by the floor
+    center -3.57/0.26/-1.77 m, axis -0.43/0.14/-0.89, radius directions -0.67/0.61/0.42 and -0.60/-0.78/0.17, visible heights -0.21-0.21 m of the axis
+    begins at -3.73/0.51/-1.42 - -3.91/0.56/-1.79, ends at -3.33/0.00/-2.01 (cut) - -3.39/0.02/-2.13 m
+
+The visible part is the part that the current view sees (every pixel of the view is put to its distance along its ray,
+the point in the coordinates of its object tells the sub-surface), the corners of a side wall are the corners of the
+whole face above the floor. All values are also printed to the log. src/network/sub_surface.* are copies of the
+sources of prj-camera-image-learner: `make update-learner` (LEARNER_PATH, default ../prj-camera-image-learner) copies
+them again, then `make clean` and `make`.
+
 # Tools
 
 ## tools/takepictures.py

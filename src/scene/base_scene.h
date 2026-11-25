@@ -48,6 +48,10 @@ public:
     void pick(float x, float y);
     bool takePicked();
     std::string getPickedText() const;
+    // sub-surface of the picked pixel (network/sub_surface.h of prj-camera-image-learner): summary, empty if none
+    std::string getPickedSubSurfaceText() const;
+    // its geometry (corners, where the visible part begins and ends, center, normal or axis, visible angles), m
+    std::string getPickedSubSurfaceGeometry() const;
 
 private:
     CameraShader m_shader;
@@ -98,6 +102,14 @@ private:
     // surface number of the picked pixel (as in the data files: 0 sky, SURFACE_FLOOR, SURFACE_FIRST_CUBE + index of
     // the object, then the camera objects), -1 outside of the image of the camera object view
     int m_pickedSurface;
+    std::string m_pickedSubSurfaceText;     // summary of the sub-surface of the picked pixel, empty if none
+    std::string m_pickedSubSurfaceGeometry;
+
+    // finds the sub-surface of the picked pixel from the distances and the surface numbers of the view (viewport
+    // pixels, opengl rows from the bottom), the visible part is the part that the view sees
+    void findPickedSubSurface(const Matrix4x4 &projection, const Matrix4x4 &view, const GLint *viewport,
+                              const std::vector<float> &distances, const std::vector<float> &surfaces, int pickedX,
+                              int pickedY);
 
     void createCameraObjects();
     void createObjects();

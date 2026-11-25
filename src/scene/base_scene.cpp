@@ -4,6 +4,7 @@
 #include "general_config.h"
 #include "camera_image_saver.h"
 #include "global_log.h"
+#include "network/sub_surface.h"
 #include <filesystem>
 #include <time.h>
 #include <math.h>
@@ -197,6 +198,8 @@ void BaseScene::renderPick(const Matrix4x4 &projection, const Matrix4x4 &view, f
     m_pickedCamera = m_cameraIndex;
     m_pickedDistance = PICK_OUTSIDE;
     m_pickedSurface = -1;
+    m_pickedSubSurfaceText.clear();
+    m_pickedSubSurfaceGeometry.clear();
     const GLint windowWidth = static_cast<GLint>(width);
     const GLint windowHeight = static_cast<GLint>(height);
     // opengl rows start from the bottom
@@ -246,6 +249,9 @@ void BaseScene::renderPick(const Matrix4x4 &projection, const Matrix4x4 &view, f
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glReadPixels(x, y, 1, 1, GL_RED, GL_FLOAT, &distance);
         m_pickedDistance = distance < 0.0f ? PICK_SKY : distance;
+        // distances of the whole view for the visible part of the sub-surface
+        std::vector<float> distances(static_cast<size_t>(viewport[2])*static_cast<size_t>(viewport[3]));
+        glReadPixels(viewport[0], viewport[1], viewport[2], viewport[3], GL_RED, GL_FLOAT, distances.data());
         // surface number is in alpha, 0 (cleared) is the sky
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -253,6 +259,11 @@ void BaseScene::renderPick(const Matrix4x4 &projection, const Matrix4x4 &view, f
         GLfloat surface = 0.0f;
         glReadPixels(x, y, 1, 1, GL_ALPHA, GL_FLOAT, &surface);
         m_pickedSurface = static_cast<int>(lroundf(surface));
+        if (m_pickedSurface > 0 && m_pickedDistance >= 0.0f) {
+            std::vector<float> surfaces(distances.size());
+            glReadPixels(viewport[0], viewport[1], viewport[2], viewport[3], GL_ALPHA, GL_FLOAT, surfaces.data());
+            findPickedSubSurface(projection, view, viewport, distances, surfaces, x, y);
+        }
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(oldFramebuffer));
@@ -265,6 +276,165 @@ void BaseScene::renderPick(const Matrix4x4 &projection, const Matrix4x4 &view, f
     if (oldBlend) {
         glEnable(GL_BLEND);
     }
+}
+
+/*!
+ * \brief BaseScene::findPickedSubSurface
+ * finds the sub-surfaces of the view like prj-camera-image-learner --subSurfaces finds them from the data files: every
+ * pixel of the view is put to the view position + its distance along its ray, the point in the coordinates of its
+ * object tells the side wall, curved wall, cone wall, round wall, ball or free-form object (car or person) it is on.
+ * The visible part (angles, where a curved wall begins and ends) is the part that this view sees, the corners of a
+ * side wall are the corners of the face above the floor.
+ * \param projection, view matrices of the view
+ * \param viewport the image of the view in the window (x, y from the bottom left, width, height)
+ * \param distances distance of every viewport pixel from the view position (opengl units, negative for the sky),
+ * rows from the bottom
+ * \param surfaces surface number of every viewport pixel
+ * \param pickedX, pickedY picked window pixel (opengl, from the bottom left)
+ */
+void BaseScene::findPickedSubSurface(const Matrix4x4 &projection, const Matrix4x4 &view, const GLint *viewport,
+                                     const std::vector<float> &distances, const std::vector<float> &surfaces,
+                                     int pickedX, int pickedY)
+{
+    const int width = viewport[2], height = viewport[3];
+    const size_t count = static_cast<size_t>(width)*static_cast<size_t>(height);
+    const size_t picked = static_cast<size_t>(pickedY - viewport[1])*static_cast<size_t>(width)
+            + static_cast<size_t>(pickedX - viewport[0]);
+    if (width <= 0 || height <= 0 || picked >= count || distances.size() != count || surfaces.size() != count) {
+        return;
+    }
+    // the objects of the surface numbers, the camera objects have no sub-surfaces
+    std::vector<subsurface::Object> objects(static_cast<size_t>(SURFACE_FIRST_CUBE + m_cubeCount));
+    for (int i=0;i<m_cubeCount;i++) {
+        const CubeConfig &config = m_listCube[i].getConfig();
+        subsurface::Object &object = objects[static_cast<size_t>(SURFACE_FIRST_CUBE + i)];
+        object.objectClass = static_cast<uint32_t>(CameraImageSaver::getObjectClass(config.shape));
+        switch (config.shape) {
+        case ObjectShape::Cube: object.shape = subsurface::ShapeCube; break;
+        case ObjectShape::Ball: object.shape = subsurface::ShapeBall; break;
+        case ObjectShape::Cylinder: object.shape = subsurface::ShapeCylinder; break;
+        case ObjectShape::Cone: object.shape = subsurface::ShapeCone; break;
+        default:
+            object.shape = object.objectClass >= CameraImageSaver::ObjectMan ? subsurface::ShapePerson
+                                                                              : subsurface::ShapeCar;
+            break;
+        }
+        const float position[3] = { config.position.x, config.position.y, config.position.z };
+        const float size[3] = { config.size.x, config.size.y, config.size.z };
+        for (int k=0;k<3;k++) {
+            object.center[k] = static_cast<double>(position[k])*MM_TO_OPENGL_UNIT;
+            object.size[k] = static_cast<double>(size[k])*MM_TO_OPENGL_UNIT;
+        }
+        object.yaw = config.yaw;
+        object.pitch = config.pitch;
+        object.roll = config.roll;
+    }
+    // inverse of projection*view (column-major, the shader does projection*(view*vertex)), Gauss-Jordan elimination
+    double a[4][8];
+    for (int r=0;r<4;r++) {
+        for (int c=0;c<4;c++) {
+            double sum = 0.0;
+            for (int k=0;k<4;k++) {
+                sum += static_cast<double>(projection.m[k*4 + r])*static_cast<double>(view.m[c*4 + k]);
+            }
+            a[r][c] = sum;
+            a[r][4 + c] = r == c ? 1.0 : 0.0;
+        }
+    }
+    for (int c=0;c<4;c++) {
+        int pivot = c;
+        for (int r=c + 1;r<4;r++) {
+            if (fabs(a[r][c]) > fabs(a[pivot][c])) {
+                pivot = r;
+            }
+        }
+        if (fabs(a[pivot][c]) < 1e-12) {
+            return;
+        }
+        for (int k=0;k<8;k++) {
+            std::swap(a[c][k], a[pivot][k]);
+        }
+        const double scale = 1.0/a[c][c];
+        for (int k=0;k<8;k++) {
+            a[c][k] *= scale;
+        }
+        for (int r=0;r<4;r++) {
+            if (r != c) {
+                const double factor = a[r][c];
+                for (int k=0;k<8;k++) {
+                    a[r][k] -= factor*a[c][k];
+                }
+            }
+        }
+    }
+    auto unproject = [&a](double x, double y, double z, double *point) {
+        double w = 0.0;
+        for (int r=0;r<4;r++) {
+            const double value = a[r][4]*x + a[r][5]*y + a[r][6]*z + a[r][7];
+            if (r < 3) {
+                point[r] = value;
+            } else {
+                w = value;
+            }
+        }
+        for (int r=0;r<3;r++) {
+            point[r] /= w;
+        }
+    };
+    const VECTOR3 eye = m_camera.getPosition();
+    const double origin[3] = { static_cast<double>(eye.x), static_cast<double>(eye.y), static_cast<double>(eye.z) };
+    std::vector<double> points(count*3, std::nan(""));
+    std::vector<uint32_t> numbers(count, 0);
+    for (int row=0;row<height;row++) {
+        for (int column=0;column<width;column++) {
+            const size_t i = static_cast<size_t>(row)*static_cast<size_t>(width) + static_cast<size_t>(column);
+            const long number = lroundf(surfaces[i]);
+            if (number <= 0 || distances[i] < 0.0f) {
+                continue;
+            }
+            numbers[i] = static_cast<uint32_t>(number);
+            const double x = 2.0*(column + 0.5)/width - 1.0, y = 2.0*(row + 0.5)/height - 1.0;
+            double nearPoint[3], farPoint[3];
+            unproject(x, y, -1.0, nearPoint);
+            unproject(x, y, 1.0, farPoint);
+            double direction[3] = { farPoint[0] - nearPoint[0], farPoint[1] - nearPoint[1], farPoint[2] - nearPoint[2] };
+            const double length = sqrt(direction[0]*direction[0] + direction[1]*direction[1] + direction[2]*direction[2]);
+            for (int k=0;k<3;k++) {
+                points[3*i + static_cast<size_t>(k)] = (origin[k] + static_cast<double>(distances[i])*direction[k]/length)
+                                                       *MM_TO_OPENGL_UNIT;
+            }
+        }
+    }
+    std::vector<int32_t> partOfPixel;
+    std::vector<subsurface::Part> parts;
+    subsurface::label(points.data(), numbers.data(), count, objects, &partOfPixel, &parts);
+    if (partOfPixel[picked] < 0) {
+        return;
+    }
+    const subsurface::Part &part = parts[static_cast<size_t>(partOfPixel[picked])];
+    m_pickedSubSurfaceText = "Sub-surface: " + subsurface::summary(part);
+    m_pickedSubSurfaceGeometry = subsurface::geometry(part);
+    TG_INFO_LOG("Sub-surface of the picked pixel:", subsurface::describe(part));
+}
+
+/*!
+ * \brief BaseScene::getPickedSubSurfaceText
+ * \return "Sub-surface: <summary>" of the picked pixel (side wall, curved wall, cone wall, round wall, ball, floor or
+ * free-form object), empty if the pixel is the sky, a camera object or outside of the view
+ */
+std::string BaseScene::getPickedSubSurfaceText() const
+{
+    return m_pickedSubSurfaceText;
+}
+
+/*!
+ * \brief BaseScene::getPickedSubSurfaceGeometry
+ * \return the corners, where the visible part begins and ends, the center, the normal or the axis and the visible
+ * angles of the sub-surface of the picked pixel in m (subsurface::geometry()), empty if there is none
+ */
+std::string BaseScene::getPickedSubSurfaceGeometry() const
+{
+    return m_pickedSubSurfaceGeometry;
 }
 
 /*!
