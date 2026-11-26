@@ -42,7 +42,7 @@ scene_OBJS:=$(scene_SRCS:.cpp=.o)
 # src/network/sub_surface.* are copies of the sources of prj-camera-image-learner (the sub-surfaces of the clicked
 # pixel), so the creator can be compiled without the learner, `make update-learner` copies them again from LEARNER_PATH
 LEARNER_PATH?=$(CURRENT_DIR)../prj-camera-image-learner
-LEARNER_FILES:=network/sub_surface.h network/sub_surface.cpp
+LEARNER_FILES:=network/sub_surface.h network/sub_surface.cpp network/pixel_label.h
 network_SRCDIR:=$(CURRENT_DIR)src/network
 network_SRCS:=$(wildcard $(network_SRCDIR)/*.cpp)
 network_OBJS:=$(network_SRCS:.cpp=.o)

@@ -364,8 +364,8 @@ For example:
 
 The visible part is the part that the current view sees (every pixel of the view is put to its distance along its ray,
 the point in the coordinates of its object tells the sub-surface), the corners of a side wall are the corners of the
-whole face above the floor. All values are also printed to the log. src/network/sub_surface.* are copies of the
-sources of prj-camera-image-learner: `make update-learner` (LEARNER_PATH, default ../prj-camera-image-learner) copies
+whole face above the floor. All values are also printed to the log. src/network/sub_surface.* and
+src/network/pixel_label.h are copies of the sources of prj-camera-image-learner: `make update-learner` (LEARNER_PATH, default ../prj-camera-image-learner) copies
 them again, then `make clean` and `make`.
 
 # Tools
