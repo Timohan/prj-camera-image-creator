@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Takes the pictures of every .dat file of <cameraImageOutputDirectory>/camera_objects into
 <cameraImageOutputDirectory>/camera_output (cameraImageOutputDirectory of configs/general.ini):
-usage takepictures.py [--t<number of threads>], for example --t10 runs 10 programs at the same time, default is 1.
+usage takepictures.py [--t<number of threads>] [--gpu=<part of the GPU name>], for example --t10 runs 10 programs at
+the same time, default is 1, --gpu=4060 renders on the GPU with 4060 in its name (the programs run with --silent, without
+X, on the first GPU without --gpu).
 Previous files of the output directory are moved to /tmp/image-creator-<timestamp> first. If all pictures are created,
 the previous files are removed, if any objects file fails, the new files are removed and the previous files are
 moved back to the output directory."""
@@ -71,23 +73,29 @@ def remove_all(directory):
             os.remove(path)
 
 
-def read_thread_count(arguments):
-    """--t<number> from the arguments, 1 if it is missing, None if the arguments are invalid"""
+def read_arguments(arguments):
+    """(threads, gpu) from the arguments: --t<number> (1 if it is missing) and --gpu=<part of the GPU name> (empty if it
+    is missing), None if the arguments are invalid"""
     threads = 1
+    gpu = ''
     for argument in arguments:
         match = re.fullmatch(r'--t(\d+)', argument)
-        if not match or int(match.group(1)) < 1:
+        if match and int(match.group(1)) >= 1:
+            threads = int(match.group(1))
+        elif argument.startswith('--gpu=') and len(argument) > len('--gpu='):
+            gpu = argument[len('--gpu='):]
+        else:
             return None
-        threads = int(match.group(1))
-    return threads
+    return threads, gpu
 
 
 class PictureTaker:
     """runs the program for every objects file, at most thread count programs at the same time,
     the first failure stops all programs"""
-    def __init__(self, objects_files, output_directory):
+    def __init__(self, objects_files, output_directory, gpu):
         self.objects_files = objects_files
         self.output_directory = output_directory
+        self.gpu = gpu
         self.lock = threading.Lock()
         self.processes = set()
         self.stopped = False
@@ -112,6 +120,8 @@ class PictureTaker:
 
     def run_program(self, objects_file):
         command = [PROGRAM, '--takePictures', '--silent', '--camerasVisible=0', '--objectsFile=' + objects_file]
+        if self.gpu:
+            command.append('--gpu=' + self.gpu)
         with self.lock:
             if self.stopped:
                 return
@@ -153,10 +163,11 @@ class PictureTaker:
 
 
 def main():
-    threads = read_thread_count(sys.argv[1:])
-    if threads is None:
-        print('usage: takepictures.py [--t<number of threads>], for example --t10')
+    arguments = read_arguments(sys.argv[1:])
+    if arguments is None:
+        print('usage: takepictures.py [--t<number of threads>] [--gpu=<part of the GPU name>], for example --t10 --gpu=4060')
         return 1
+    threads, gpu = arguments
     output_directory = read_directory('camera_output')
     if not output_directory:
         print('Error: cameraImageOutputDirectory is not set in %s' % GENERAL_INI)
@@ -185,7 +196,7 @@ def main():
     print('Previous files of %s are moved to %s' % (output_directory, backup_directory))
 
     print('Taking pictures of %d objects files with %d threads' % (len(objects_files), threads), flush=True)
-    failed = PictureTaker(objects_files, output_directory).run(threads)
+    failed = PictureTaker(objects_files, output_directory, gpu).run(threads)
 
     if failed:
         remove_all(output_directory)

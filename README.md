@@ -7,7 +7,7 @@ The window, the labels and the keyboard and mouse input are from prj-tg-ui-lib
 and the packages libglew-dev, libpng-dev, libglfw3-dev, make and build-essential, the creator needs also
 libassimp-dev (the model files of Car_Audi_R8):
 
-    sudo apt install libglew-dev libpng-dev libglfw3-dev make build-essential libassimp-dev
+    sudo apt install libglew-dev libpng-dev libglfw3-dev libegl-dev make build-essential libassimp-dev
     git clone https://github.com/Timohan/prj-ttf-reader.git
     (build and install prj-ttf-reader as told in its README)
     git clone https://github.com/Timohan/prj-tg-ui-lib.git
@@ -278,7 +278,17 @@ If an unknown argument is given, the program prints the usage and exits with cod
 
     prj-camera-image-creator --takePictures --silent
 
-Does the same without showing the window, --silent can be used only together with --takePictures.
+Does the same without showing the window and without X, --silent can be used only together with --takePictures.
+The OpenGL context is made with EGL straight on the GPU (a 1920x1080 pbuffer instead of the window), so it works also on
+a computer without X, for example Ubuntu Server with the NVIDIA driver (its libEGL and the EGL_EXT_device_enumeration
+and EGL_EXT_platform_device extensions, libegl-dev for building). The program prints the GPU it renders on.
+Without --silent the window uses X as before.
+
+    prj-camera-image-creator --takePictures --silent --gpu=4060
+
+`--gpu=<part of the GPU name>` selects the GPU of --silent by its name (GL_RENDERER, case does not matter), for example
+the RTX 4060 when the other cards train the learner; without it the first GPU is used (not a software renderer).
+--gpu can be used only together with --takePictures --silent.
 
 # Saving only the pictures
 Key 's' saves the picture (png) and the data file (.dat) of every camera into the output directory, key 'a' saves
@@ -374,9 +384,10 @@ them again, then `make clean` and `make`.
 Takes the pictures of every .dat file of the objects directory (like `--takePictures --silent --camerasVisible=0 --objectsFile=<file>`)
 into the output directory, the windows are not shown. Build the program first with make.
 
-    python3 tools/takepictures.py [--t<number of threads>]
+    python3 tools/takepictures.py [--t<number of threads>] [--gpu=<part of the GPU name>]
 
 --t<number> runs that many programs at the same time, for example `--t8`, default is 1.
+--gpu=<part of the GPU name> is given to the programs (see --silent), for example `--gpu=4060`. The programs do not need X.
 Each program uses about 0.5 GB memory, on a 16 core machine 8 threads was about 7 times faster than 1 thread,
 more than 8 threads was not faster.
 

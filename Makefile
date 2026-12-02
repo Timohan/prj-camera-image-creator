@@ -17,7 +17,7 @@ CXXFLAGS+=$(PKGFLAGS)
 #	 -Winline -Wundef -Wcast-qual -Wunreachable-code -Wlogical-op -Wfloat-equal \
 #	 -Wredundant-decls -Werror \
 #	 -Wno-unused-const-variable
-LDFLAGS:=$(PKGFLAGS) -lGL -lGLEW -lglfw
+LDFLAGS:=$(PKGFLAGS) -lGL -lGLEW -lglfw -lEGL
 # set current make dir
 CURRENT_DIR=$(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 CXXFLAGS+=-DIMAGES_PATH=\"$(CURRENT_DIR)images/\"
