@@ -16,6 +16,9 @@ public:
     // camerasVisible: 0 or 1, if it is -1, camerasVisible of general.ini is used
     MainWindow(int width, int height, bool takePictures = false, const std::string &objectsFile = std::string(),
                int camerasVisible = -1);
+    // --takePictures: true if the pictures were not taken because the scene was not loaded (a file or a model is
+    // missing), main() then returns 1
+    bool picturesFailed() const;
 
 protected:
     virtual int initCustomShader() override;
@@ -52,6 +55,7 @@ private:
     void updateCamerasText();
     bool m_takePictures;
     bool m_picturesRequested;
+    bool m_picturesFailed;
 };
 
 #endif

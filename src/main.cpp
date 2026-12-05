@@ -97,5 +97,6 @@ int main(int argc , char *argv[])
         return HeadlessRenderer::takePictures(objectsFile, camerasVisible, gpu);
     }
     static MainWindow m_mainwindow(1920, 1080, takePictures, objectsFile, camerasVisible);
-    return m_application.exec();
+    const int result = m_application.exec();
+    return m_mainwindow.picturesFailed() ? 1 : result;
 }

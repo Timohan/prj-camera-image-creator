@@ -53,6 +53,8 @@ BaseScene::BaseScene(const std::string &objectsFile, int camerasVisible) :
     m_imageOutputScale(1.0f),
     m_saveImagesRequested(false),
     m_saveDataRequested(false),
+    m_cameraObjectsLoaded(false),
+    m_objectsLoaded(false),
     m_moveSpeed(1000.0f),
     m_moveSpeedMouseWheel(1000.0f),
     m_yawDirection(0),
@@ -721,6 +723,16 @@ void BaseScene::saveCameraImages(bool withData)
 }
 
 /*!
+ * \brief BaseScene::isLoaded
+ * \return true if the camera objects and the objects (with the models of the model shapes, Car_Audi_R8) were read,
+ * false if reading a file or loading a model failed (the error is printed) and the scene misses something
+ */
+bool BaseScene::isLoaded() const
+{
+    return m_cameraObjectsLoaded && m_objectsLoaded;
+}
+
+/*!
  * \brief BaseScene::createCameraObjects
  * creates camera objects from cameraObjectsFile of general.ini
  */
@@ -732,6 +744,7 @@ void BaseScene::createCameraObjects()
         return;
     }
     m_cameraCount = config.getCameraCount();
+    m_cameraObjectsLoaded = m_cameraCount > 0;
     m_listCameraObject = new CameraObject[m_cameraCount];
     for (int i=0;i<m_cameraCount;i++) {
         m_listCameraObject[i].setup(config.getCamera(i), config.getSizeRate());
@@ -754,6 +767,7 @@ void BaseScene::createObjects()
     if (!success) {
         return;
     }
+    m_objectsLoaded = true;
     m_cubeCount = config.getCubeCount();
     m_listCube = new Cube[m_cubeCount];
     for (int i=0;i<m_cubeCount;i++) {

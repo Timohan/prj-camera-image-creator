@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include <iostream>
+#include "global_log.h"
 
 // labels at the top left corner: the picked pixel (same as in prj-camera-image-viewer), the hidden areas and
 // the cameras
@@ -39,7 +40,8 @@ MainWindow::MainWindow(int width, int height, bool takePictures, const std::stri
                           LABEL_BACKGROUND_COLOR),
     m_geometryText2(&m_geometryBackground2, "", "", GEOMETRY_FONT_SIZE, LABEL_TEXT_COLOR),
     m_takePictures(takePictures),
-    m_picturesRequested(false)
+    m_picturesRequested(false),
+    m_picturesFailed(false)
 {
     m_pixelText.setHorizontalAlign(TgTextfieldHorizontalAlign::AlignCenterH);
     m_pixelText.setVerticalAlign(TgTextfieldVerticalAlign::AlignCenterV);
@@ -94,6 +96,15 @@ MainWindow::MainWindow(int width, int height, bool takePictures, const std::stri
     });
 }
 
+/*!
+ * \brief MainWindow::picturesFailed
+ * \return true if --takePictures took no pictures because the scene was not loaded completely
+ */
+bool MainWindow::picturesFailed() const
+{
+    return m_picturesFailed;
+}
+
 int MainWindow::initCustomShader()
 {
     return m_baseScene.initCustomShader();
@@ -103,6 +114,13 @@ void MainWindow::customBeforeRender()
 {
     if (m_takePictures && !m_picturesRequested) {
         m_picturesRequested = true;
+        if (!m_baseScene.isLoaded()) {
+            // pictures without the missing objects would be wrong training data
+            TG_ERROR_LOG("The scene is not loaded completely (see the errors above), no pictures are taken");
+            m_picturesFailed = true;
+            exit();
+            return;
+        }
         m_baseScene.requestSaveImages();
         requestRender();
     }

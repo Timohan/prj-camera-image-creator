@@ -38,6 +38,9 @@ public:
     HiddenAreas getHiddenAreas() const;
     // withData: saves also the .dat files
     void requestSaveImages(bool withData = true);
+    // true if the camera objects file and the objects file (with the models of its model cars) were read, false if
+    // the scene is missing something, then --takePictures must not save its pictures
+    bool isLoaded() const;
     void startTurn(int direction);
     void stopTurn(int direction);
     void startPitch(int direction);
@@ -82,6 +85,8 @@ private:
     float m_imageOutputScale;
     bool m_saveImagesRequested;
     bool m_saveDataRequested;           // .dat files are saved with the requested images
+    bool m_cameraObjectsLoaded;         // cameraObjectsFile of general.ini was read
+    bool m_objectsLoaded;               // the objects file and the models of its model shapes were read
     float m_moveSpeed;
     float m_moveSpeedMouseWheel;
     // turning with arrow keys, yaw: -1 left, 1 right, pitch: -1 down, 1 up, 0 not turning

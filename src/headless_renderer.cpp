@@ -243,6 +243,11 @@ int HeadlessRenderer::takePictures(const std::string &objectsFile, int camerasVi
     }
     {
         BaseScene scene(objectsFile, camerasVisible);
+        if (!scene.isLoaded()) {
+            // pictures without the missing objects would be wrong training data
+            fprintf(stderr, "The scene is not loaded completely (see the errors above), no pictures are taken\n");
+            return 1;
+        }
         if (scene.initCustomShader()) {
             fprintf(stderr, "Initializing the scene failed\n");
             return 1;
