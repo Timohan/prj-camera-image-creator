@@ -163,7 +163,8 @@ the cars after the cones: the cars, the SUVs and then the sports cars. tools/gen
 
 ## Cars of model files (Car_Audi_R8, Car_Toyota_Fortuner)
 `Car_Audi_R8=x/z/yaw/texture` is an Audi R8 sports car and `Car_Toyota_Fortuner=x/z/yaw/texture` a Toyota Fortuner
-SUV of 3D model files in modelsDirectory of configs/general.ini, loaded with assimp (src/scene/model_mesh.cpp) and
+SUV of 3D model files in modelsDirectory of configs/general.ini (the git repository prj-camera-image-models,
+/home/timo/home/prj-camera-image-models), loaded with assimp (src/scene/model_mesh.cpp) and
 scaled to their real length, Length=<mm> of the measure file:
 
 | Key | Model file | Measure file | Class in the data files | Box (mm) |
@@ -227,12 +228,12 @@ in src/scene/model_mesh.cpp.
    the surfaces and sharp at the edges of over 30 degrees. The output obj has the same object and material names and
    the mtllib of the input, so the material file of the input (linked or copied next to it) gives its colors:
 
-       ln -s /home/timo/home/models/car/toyota/suv/Fortuner.mtl /tmp/simplify/Fortuner.mtl
-       blender -b --factory-startup -P tools/simplify_model.py -- /home/timo/home/models/car/toyota/suv/Fortuner.obj /tmp/simplify/Fortuner_low.obj 48500 --interiorWeight=0.25
+       ln -s /home/timo/home/prj-camera-image-models/car/toyota/suv/Fortuner.mtl /tmp/simplify/Fortuner.mtl
+       blender -b --factory-startup -P tools/simplify_model.py -- /home/timo/home/prj-camera-image-models/car/toyota/suv/Fortuner.obj /tmp/simplify/Fortuner_low.obj 48500 --interiorWeight=0.25
 
 2. The creator converts it (assimp and the material file) into .own_obj:
 
-       ./prj-camera-image-creator --convertModel=/tmp/simplify/Fortuner_low.obj --output=/home/timo/home/models/car/toyota/suv/Fortuner.creator_obj
+       ./prj-camera-image-creator --convertModel=/tmp/simplify/Fortuner_low.obj --output=/home/timo/home/prj-camera-image-models/car/toyota/suv/Fortuner.creator_obj
 
 .own_obj (little-endian binary, src/scene/model_mesh.cpp): char[4] "OOBJ", uint32 version (1), uint32 count of the
 parts, then every part (a mesh of one material): uint32 length and the characters of its name and of its material
