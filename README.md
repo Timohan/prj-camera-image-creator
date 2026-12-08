@@ -291,6 +291,14 @@ Without --silent the window uses X as before.
 the RTX 4060 when the other cards train the learner; without it the first GPU is used (not a software renderer).
 --gpu can be used only together with --takePictures --silent.
 
+# Writing the shapes of the cars and the people for the learner
+    prj-camera-image-creator --writeModelShapes=model_shapes.bin
+
+Writes the shapes of the generated cars (sedan, SUV, sports car) and people (man, woman, child) normalized to their
+boxes (every vertex divided by the size of the box, front toward +z, y up) and exits without a window. The model loss of
+prj-camera-image-learner (`--modelLoss=<file>`) compares the cars and the people of the images with these shapes. The
+format is in `writeModelShapes()` of `src/main.cpp`.
+
 # Saving only the pictures
 Key 's' saves the picture (png) and the data file (.dat) of every camera into the output directory, key 'a' saves
 only the pictures in the same way (same file names, resolution and lens), without the data files.
