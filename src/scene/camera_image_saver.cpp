@@ -49,6 +49,14 @@
 #define DATA_SURFACE_VERSION        1
 #define DATA_OBJECTS_MAGIC          "OBJS"
 #define DATA_OBJECTS_VERSION        1
+// the hidden objects of every pixel, after the objects: "HIDN", version, count of the layers, surfaces and distances
+#define DATA_HIDDEN_MAGIC           "HIDN"
+#define DATA_HIDDEN_VERSION         1
+// texture unit of the surfaces that the peel pass of the hidden objects discards (0 the object textures, 1 the shadow
+// map, 2-9 the visibility maps)
+#define PEEL_TEXTURE_UNIT           12
+// surface numbers of the objects start from this (0 the sky, 1 the floor and the direction lines)
+#define SURFACE_FIRST_OBJECT_NUMBER 2
 
 /*!
  * \brief CameraImageSaver::getScaledConfig
@@ -166,17 +174,20 @@ bool CameraImageSaver::save(const CameraObject &camera, const RenderFunction &re
                             int cameraNumber, const std::string &imageFilename, const std::string &dataFilename,
                             const std::vector<SurfaceObject> &objects)
 {
-    cv::Mat image, distance, surface;
+    cv::Mat image, distance, surface, hiddenSurfaces, hiddenDistances;
     supersampling = std::max(1, supersampling);
     CameraObject renderCamera;
     renderCamera.setup(getScaledConfig(camera.getConfig(), static_cast<float>(supersampling)), 1.0f);
-    const bool success = camera.getConfig().fisheye ? createFisheyeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface)
-                                                    : createPinholeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface);
+    const bool success = camera.getConfig().fisheye
+                         ? createFisheyeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface, &hiddenSurfaces,
+                                              &hiddenDistances)
+                         : createPinholeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface, &hiddenSurfaces,
+                                              &hiddenDistances);
     if (!success) {
         return false;
     }
     if (supersampling > 1) {
-        shrinkImage(supersampling, &image, &distance, &surface);
+        shrinkImage(supersampling, &image, &distance, &surface, &hiddenSurfaces, &hiddenDistances);
     }
     if (!cv::imwrite(imageFilename, image)) {
         TG_ERROR_LOG("Cannot save", imageFilename);
@@ -185,7 +196,7 @@ bool CameraImageSaver::save(const CameraObject &camera, const RenderFunction &re
     if (dataFilename.empty()) {
         return true;
     }
-    return saveData(camera, cameraNumber, distance, surface, dataFilename, objects);
+    return saveData(camera, cameraNumber, distance, surface, hiddenSurfaces, hiddenDistances, dataFilename, objects);
 }
 
 /*!
@@ -219,13 +230,15 @@ CameraImageSaver::ObjectClass CameraImageSaver::getObjectClass(ObjectShape shape
  * \brief CameraImageSaver::shrinkImage
  * shrinks the image, distance and surface supersampling times smaller in width and height,
  * colors are the average of the pixels and distance is the lower median of the distances of the pixels,
- * surface is of the same pixel as the median distance (surfaces are not mixed)
+ * surface is of the same pixel as the median distance (surfaces are not mixed), the hidden objects too
  * \param supersampling size of the pixel block that becomes one pixel
  * \param image BGR image, its size must be divisible by supersampling
  * \param distance distance of every pixel, DISTANCE_SKY or DISTANCE_NO_VIEW
  * \param surface normal and surface number of every pixel (CV_32FC4)
+ * \param hiddenSurfaces, hiddenDistances the hidden objects of every pixel (CV_32FC4)
  */
-void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface)
+void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
 {
     const int width = image->cols/supersampling;
     const int height = image->rows/supersampling;
@@ -241,6 +254,7 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
     };
     cv::Mat smallDistance(height, width, CV_32FC1);
     cv::Mat smallSurface(height, width, CV_32FC4);
+    cv::Mat smallHiddenSurfaces(height, width, CV_32FC4), smallHiddenDistances(height, width, CV_32FC4);
     // pixels of the block as (row, column), so the surface of the median pixel is known
     std::vector<cv::Point> block(static_cast<size_t>(supersampling*supersampling));
     const size_t median = (block.size() - 1)/2;
@@ -258,11 +272,15 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
                              });
             smallDistance.at<float>(y, x) = distance->at<float>(block[median]);
             smallSurface.at<cv::Vec4f>(y, x) = surface->at<cv::Vec4f>(block[median]);
+            smallHiddenSurfaces.at<cv::Vec4f>(y, x) = hiddenSurfaces->at<cv::Vec4f>(block[median]);
+            smallHiddenDistances.at<cv::Vec4f>(y, x) = hiddenDistances->at<cv::Vec4f>(block[median]);
         }
     }
     *image = smallImage;
     *distance = smallDistance;
     *surface = smallSurface;
+    *hiddenSurfaces = smallHiddenSurfaces;
+    *hiddenDistances = smallHiddenDistances;
 }
 
 /*!
@@ -292,16 +310,25 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
  * yaw, pitch and roll (degrees) as in the objects file, all 0 for the sky and the ground. A car or a person fills its
  * box (its front is +z of the box before yaw, it stands on the bottom of the box), so the box gives its type, size,
  * position and heading.
+ * Then the hidden objects of every pixel: char[4] "HIDN", uint32_t version (1), uint32_t count of the layers
+ * (HIDDEN_OBJECT_LAYERS, 4), then of every layer the uint32_t surface number of every pixel row by row, then of every
+ * layer the float distance (mm) of every pixel row by row. Layer 1 is the nearest object behind the visible surface of
+ * the pixel (where the ray of the pixel enters it), layer 2 the next one and so on; the floor, the sky and the object
+ * of the visible surface are not hidden objects, a pixel with fewer hidden objects has surface 0 and distance 0 in the
+ * other layers. The surface numbers are the same as in "SURF" and "OBJS", so a car fully behind a cube has its
+ * class and box in "OBJS" and its pixels here.
  * World coordinates: x right, y up, z forward (left-handed).
  * \param camera camera object
  * \param cameraNumber number of the camera
  * \param distance distance of every pixel in opengl units, DISTANCE_SKY or DISTANCE_NO_VIEW
  * \param surface normal (rgb) and surface number (alpha) of every pixel
+ * \param hiddenSurfaces, hiddenDistances the hidden objects of every pixel (CV_32FC4, 0 and -1 for none)
  * \param filename full path of the data file
  * \param objects what the surface numbers are
  * \return true on success
  */
 bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, const cv::Mat &distance, const cv::Mat &surface,
+                                const cv::Mat &hiddenSurfaces, const cv::Mat &hiddenDistances,
                                 const std::string &filename, const std::vector<SurfaceObject> &objects)
 {
     std::ofstream file(filename, std::ios::binary);
@@ -408,6 +435,30 @@ bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, co
         writeDouble(object.roll);
     }
 
+    file.write(DATA_HIDDEN_MAGIC, 4);
+    writeUint32(DATA_HIDDEN_VERSION);
+    writeUint32(HIDDEN_OBJECT_LAYERS);
+    for (int layer=0;layer<HIDDEN_OBJECT_LAYERS;layer++) {
+        for (int y=0;y<distance.rows;y++) {
+            for (int x=0;x<distance.cols;x++) {
+                // pixels that do not see anything have no hidden objects
+                const float value = distance.at<float>(y, x) >= 0.0f ? hiddenSurfaces.at<cv::Vec4f>(y, x)[layer] : 0.0f;
+                surfaceRow[static_cast<size_t>(x)] = static_cast<uint32_t>(std::max(0L, lroundf(value)));
+            }
+            file.write(reinterpret_cast<const char *>(surfaceRow.data()), static_cast<std::streamsize>(surfaceRow.size()*sizeof(uint32_t)));
+        }
+    }
+    std::vector<float> hiddenRow(static_cast<size_t>(distance.cols));
+    for (int layer=0;layer<HIDDEN_OBJECT_LAYERS;layer++) {
+        for (int y=0;y<distance.rows;y++) {
+            for (int x=0;x<distance.cols;x++) {
+                const bool hidden = distance.at<float>(y, x) >= 0.0f && lroundf(hiddenSurfaces.at<cv::Vec4f>(y, x)[layer]) > 0;
+                hiddenRow[static_cast<size_t>(x)] = hidden ? hiddenDistances.at<cv::Vec4f>(y, x)[layer]*MM_TO_OPENGL_UNIT : 0.0f;
+            }
+            file.write(reinterpret_cast<const char *>(hiddenRow.data()), static_cast<std::streamsize>(hiddenRow.size()*sizeof(float)));
+        }
+    }
+
     if (!file.good()) {
         TG_ERROR_LOG("Cannot save", filename);
         return false;
@@ -421,10 +472,12 @@ bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, co
  * \param image returns the BGR image
  * \param distance returns distance of every pixel
  * \param surface returns normal and surface number of every pixel
+ * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
  * \return true on success
  */
 bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const RenderFunction &render,
-                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface)
+                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                                          cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
 {
     const CameraObjectConfig &config = camera.getConfig();
     const int width = static_cast<int>(lroundf(config.resolutionWidth));
@@ -454,7 +507,7 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
                                                                  static_cast<float>(area.height),
                                                                  zNear, zFar);
     if (!renderImage(render, projection, camera.getViewMatrix(), camera.getPosition(), zNear, zFar,
-                     area.width, area.height, image, &depth, distance, surface)) {
+                     area.width, area.height, image, &depth, distance, surface, hiddenSurfaces, hiddenDistances)) {
         return false;
     }
     applyDepthOfField(config, depth, image);
@@ -483,9 +536,15 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
         // distances and surfaces of different objects must not be mixed
         cv::remap(*distance, distortedDistance, mapX, mapY, cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(DISTANCE_NO_VIEW));
         cv::remap(*surface, distortedSurface, mapX, mapY, cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0, 0));
+        cv::Mat distortedHiddenSurfaces, distortedHiddenDistances;
+        cv::remap(*hiddenSurfaces, distortedHiddenSurfaces, mapX, mapY, cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0, 0));
+        cv::remap(*hiddenDistances, distortedHiddenDistances, mapX, mapY, cv::INTER_NEAREST, cv::BORDER_CONSTANT,
+                  cv::Scalar(-1, -1, -1, -1));
         *image = distorted;
         *distance = distortedDistance;
         *surface = distortedSurface;
+        *hiddenSurfaces = distortedHiddenSurfaces;
+        *hiddenDistances = distortedHiddenDistances;
     }
     return true;
 }
@@ -501,10 +560,12 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
  * \param image returns the BGR image
  * \param distance returns distance of every pixel
  * \param surface returns normal and surface number of every pixel
+ * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
  * \return true on success
  */
 bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const RenderFunction &render,
-                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface)
+                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                                          cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
 {
     const CameraObjectConfig &config = camera.getConfig();
     const int width = static_cast<int>(lroundf(config.resolutionWidth));
@@ -533,7 +594,7 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     auto negative = [](const VECTOR3 &v) { VECTOR3 n = { -v.x, -v.y, -v.z }; return n; };
     struct Face {
         VECTOR3 direction, up, right;
-        cv::Mat image, depth, distance, surface;
+        cv::Mat image, depth, distance, surface, hiddenSurfaces, hiddenDistances;
     };
     Face faces[6];
     const VECTOR3 faceDirections[6] = { forward, right, negative(right), negative(forward), up, negative(up) };
@@ -553,7 +614,8 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
         Matrix4x4 view;
         Math3D::MatrixLookAtLH(&view, position, at, faceUps[i]);
         if (!renderImage(render, projection, view, position, zNear, zFar, faceSize, faceSize,
-                         &faces[i].image, &faces[i].depth, &faces[i].distance, &faces[i].surface)) {
+                         &faces[i].image, &faces[i].depth, &faces[i].distance, &faces[i].surface,
+                         &faces[i].hiddenSurfaces, &faces[i].hiddenDistances)) {
             return false;
         }
     }
@@ -563,6 +625,8 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     cv::Mat rayDistance(height, width, CV_32FC1, cv::Scalar(zFar));
     cv::Mat resultDistance(height, width, CV_32FC1, cv::Scalar(DISTANCE_NO_VIEW));
     cv::Mat resultSurface(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0));
+    cv::Mat resultHiddenSurfaces(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0));
+    cv::Mat resultHiddenDistances(height, width, CV_32FC4, cv::Scalar(-1, -1, -1, -1));
     cv::parallel_for_(cv::Range(0, height), [&](const cv::Range &rows) {
         for (int y=rows.start;y<rows.end;y++) {
             for (int x=0;x<width;x++) {
@@ -620,6 +684,8 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
                 rayDistance.at<float>(y, x) = std::min(zFar, face.depth.at<float>(depthRow, depthColumn)/faceDot);
                 resultDistance.at<float>(y, x) = face.distance.at<float>(depthRow, depthColumn);
                 resultSurface.at<cv::Vec4f>(y, x) = face.surface.at<cv::Vec4f>(depthRow, depthColumn);
+                resultHiddenSurfaces.at<cv::Vec4f>(y, x) = face.hiddenSurfaces.at<cv::Vec4f>(depthRow, depthColumn);
+                resultHiddenDistances.at<cv::Vec4f>(y, x) = face.hiddenDistances.at<cv::Vec4f>(depthRow, depthColumn);
             }
         }
     });
@@ -627,6 +693,8 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     *image = result;
     *distance = resultDistance;
     *surface = resultSurface;
+    *hiddenSurfaces = resultHiddenSurfaces;
+    *hiddenDistances = resultHiddenDistances;
     return true;
 }
 
@@ -667,11 +735,13 @@ cv::Vec3b CameraImageSaver::sampleLinear(const cv::Mat &image, float column, flo
  * it is rendered separately to float framebuffer, so it is exact also far away
  * \param surface returns normal toward the position (x/y/z) and surface number (4th value) of every pixel,
  * 0 for the sky (CV_32FC4), it is rendered separately to float framebuffer
+ * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
  * \return true on success
  */
 bool CameraImageSaver::renderImage(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
                                    const VECTOR3 &position, float zNear, float zFar, int width, int height,
-                                   cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface)
+                                   cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface,
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
 {
     GLint oldFramebuffer, oldViewport[4], oldPackAlignment;
     GLfloat oldClearColor[4];
@@ -758,6 +828,11 @@ bool CameraImageSaver::renderImage(const RenderFunction &render, const Matrix4x4
                 cv::Mat flippedSurface(height, width, CV_32FC4);
                 glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, flippedSurface.data);
                 cv::flip(flippedSurface, *surface, 0);
+                if (!renderHiddenObjects(render, projection, view, position, width, height, flippedSurface,
+                                         framebuffer, renderbuffers[2], renderbuffers[3], hiddenSurfaces,
+                                         hiddenDistances)) {
+                    success = false;
+                }
                 if (oldBlend) {
                     glEnable(GL_BLEND);
                 }
@@ -773,6 +848,114 @@ bool CameraImageSaver::renderImage(const RenderFunction &render, const Matrix4x4
     glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
     glPixelStorei(GL_PACK_ALIGNMENT, oldPackAlignment);
     glClearColor(oldClearColor[0], oldClearColor[1], oldClearColor[2], oldClearColor[3]);
+    return success;
+}
+
+
+/*!
+ * \brief CameraImageSaver::renderHiddenObjects
+ * finds the objects behind the visible surface of every pixel (depth peeling by the surface numbers): every layer
+ * renders the distance and the surface passes again, the shader discards the floor and the surfaces that the pixel
+ * already has (the visible surface and the hidden objects of the earlier layers, the peel texture), so the nearest
+ * fragment is where the ray of the pixel enters the next object behind the visible surface. The framebuffer of
+ * renderImage() is bound, the float colors are not clamped and blending is off.
+ * \param flippedSurface the surface pass of the visible surfaces as read (rows from the bottom, CV_32FC4)
+ * \param distanceBuffer, surfaceBuffer float renderbuffers of the distance and surface passes
+ * \param hiddenSurfaces returns the surface numbers of the HIDDEN_OBJECT_LAYERS hidden objects of every pixel (CV_32FC4,
+ * nearest first, 0 for none)
+ * \param hiddenDistances returns their distances from the position (opengl units, -1 for none)
+ * \return true on success
+ */
+bool CameraImageSaver::renderHiddenObjects(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
+                                           const VECTOR3 &position, int width, int height, const cv::Mat &flippedSurface,
+                                           GLuint framebuffer, GLuint distanceBuffer, GLuint surfaceBuffer,
+                                           cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
+{
+    // surfaces that the next layer discards: the visible one and the hidden ones found so far, -1 for none
+    cv::Mat taken(height, width, CV_32FC4, cv::Scalar(-1, -1, -1, -1));
+    cv::Mat flippedHiddenSurfaces(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0));
+    cv::Mat flippedHiddenDistances(height, width, CV_32FC4, cv::Scalar(-1, -1, -1, -1));
+    for (int y=0;y<height;y++) {
+        for (int x=0;x<width;x++) {
+            taken.at<cv::Vec4f>(y, x)[0] = flippedSurface.at<cv::Vec4f>(y, x)[3];
+        }
+    }
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    const GLint peelActive = glGetUniformLocation(static_cast<GLuint>(program), "peelActive");
+    const GLint peelSurfaces = glGetUniformLocation(static_cast<GLuint>(program), "peelSurfaces");
+    const GLint peelTexel = glGetUniformLocation(static_cast<GLuint>(program), "peelTexel");
+    if (peelActive < 0 || peelSurfaces < 0 || peelTexel < 0) {
+        TG_ERROR_LOG("The shader has no peel pass for the hidden objects");
+        return false;
+    }
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0 + PEEL_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glActiveTexture(GL_TEXTURE0);
+    bool success = true;
+    cv::Mat layerDistance(height, width, CV_32FC1), layerSurface(height, width, CV_32FC4);
+    for (int layer=0;layer<HIDDEN_OBJECT_LAYERS && success;layer++) {
+        glActiveTexture(GL_TEXTURE0 + PEEL_TEXTURE_UNIT);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, taken.data);
+        glActiveTexture(GL_TEXTURE0);
+        glUseProgram(static_cast<GLuint>(program));
+        glUniform1f(peelActive, 1.0f);
+        glUniform1i(peelSurfaces, PEEL_TEXTURE_UNIT);
+        glUniform2f(peelTexel, 1.0f/static_cast<float>(width), 1.0f/static_cast<float>(height));
+
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, distanceBuffer);
+        glClearColor(-1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        render(projection, view, &position, false);
+        glReadPixels(0, 0, width, height, GL_RED, GL_FLOAT, layerDistance.data);
+
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, surfaceBuffer);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        render(projection, view, &position, true);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, layerSurface.data);
+        if (glGetError() != GL_NO_ERROR) {
+            TG_ERROR_LOG("Rendering the hidden objects failed");
+            success = false;
+        }
+        bool any = false;
+        for (int y=0;y<height;y++) {
+            for (int x=0;x<width;x++) {
+                const float number = layerSurface.at<cv::Vec4f>(y, x)[3];
+                if (lroundf(number) < SURFACE_FIRST_OBJECT_NUMBER) {
+                    continue;
+                }
+                any = true;
+                flippedHiddenSurfaces.at<cv::Vec4f>(y, x)[layer] = number;
+                flippedHiddenDistances.at<cv::Vec4f>(y, x)[layer] = layerDistance.at<float>(y, x);
+                if (layer + 1 < HIDDEN_OBJECT_LAYERS) {
+                    taken.at<cv::Vec4f>(y, x)[layer + 1] = number;
+                }
+            }
+        }
+        if (!any) {
+            // no pixel has more hidden objects
+            break;
+        }
+    }
+    glUseProgram(static_cast<GLuint>(program));
+    glUniform1f(peelActive, 0.0f);
+    glActiveTexture(GL_TEXTURE0 + PEEL_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glDeleteTextures(1, &texture);
+    // the renderbuffers of renderImage() are attached as before
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, surfaceBuffer);
+    (void)framebuffer;
+    cv::flip(flippedHiddenSurfaces, *hiddenSurfaces, 0);
+    cv::flip(flippedHiddenDistances, *hiddenDistances, 0);
     return success;
 }
 

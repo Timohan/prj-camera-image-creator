@@ -16,8 +16,12 @@
  * (radial k1-k6, tangential p1-p2) or OpenCV fisheye model (k1-k4), then
  * depth of field (aperture, focus distance) is simulated.
  * Distance from the camera to every pixel, camera and lens information and the surface of every pixel
- * (surface number and normal) are saved to binary data file, see saveData() for the format.
+ * (surface number and normal) are saved to binary data file, see saveData() for the format. The data file has
+ * also the hidden objects of every pixel: up to HIDDEN_OBJECT_LAYERS objects behind the visible surface, nearest first.
  */
+// objects behind the visible surface of a pixel that the data file has (the hidden objects, nearest first)
+#define HIDDEN_OBJECT_LAYERS    4
+
 class CameraImageSaver
 {
 public:
@@ -61,17 +65,28 @@ public:
     static LensLimits getLensLimits(const CameraObjectConfig &config);
 
 private:
+    // the hidden objects of the pixels: hiddenSurfaces has the surface numbers of the HIDDEN_OBJECT_LAYERS objects behind
+    // the visible surface (CV_32FC4, nearest first, 0 for none), hiddenDistances their distances (opengl units, -1 for none)
     static bool createPinholeImage(const CameraObject &camera, const RenderFunction &render,
-                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface);
+                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
     static bool createFisheyeImage(const CameraObject &camera, const RenderFunction &render,
-                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface);
+                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
     static bool renderImage(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
                             const VECTOR3 &position, float zNear, float zFar, int width, int height,
-                            cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface);
+                            cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface,
+                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
+    static bool renderHiddenObjects(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
+                                    const VECTOR3 &position, int width, int height, const cv::Mat &flippedSurface,
+                                    GLuint framebuffer, GLuint distanceBuffer, GLuint surfaceBuffer,
+                                    cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
     static bool saveData(const CameraObject &camera, int cameraNumber, const cv::Mat &distance, const cv::Mat &surface,
+                         const cv::Mat &hiddenSurfaces, const cv::Mat &hiddenDistances,
                          const std::string &filename, const std::vector<SurfaceObject> &objects);
     static cv::Vec3b sampleLinear(const cv::Mat &image, float column, float row);
-    static void shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface);
+    static void shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
+                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
     static void applyDepthOfField(const CameraObjectConfig &config, const cv::Mat &depth, cv::Mat *image);
     static cv::TermCriteria getUndistortCriteria();
     static cv::Rect getDistortedArea(const cv::Mat &cameraMatrix, const cv::Mat &distortion, int width, int height);

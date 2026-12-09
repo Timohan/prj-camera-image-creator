@@ -74,6 +74,9 @@ const char *CameraShader::m_vertShader = "attribute vec3 vertex;" \
  * when distancePass is 1.0 red is the distance from distanceFrom to the pixel (float framebuffer),
  * when distancePass is 2.0 (surface pass) rgb is the normal of the surface turned toward distanceFrom
  * and alpha is surfaceId, the number of the object (float framebuffer).
+ * When peelActive is 1.0 (the hidden objects of CameraImageSaver) the fragments of the floor (surfaceId 1) and of the
+ * surfaces of peelSurfaces at the pixel (rgba, up to 4 surface numbers that are already found, -1 for none) are
+ * discarded, so the nearest other object behind the visible surface is drawn.
  * Shadow of the spot light: the pixel is moved toward its normal by SHADOW_NORMAL_OFFSET texels of the
  * shadow map (no shadow acne), it is projected to the tile of the light in the shadow map and
  * compared with 3x3 linear filtered samples (soft edge).
@@ -109,6 +112,9 @@ const char *CameraShader::m_fragShader = "" \
         "uniform float distancePass;" \
         "uniform vec3 distanceFrom;" \
         "uniform float surfaceId;" \
+        "uniform float peelActive;" \
+        "uniform sampler2D peelSurfaces;" \
+        "uniform vec2 peelTexel;" \
         "uniform float hideUnseen;" \
         "uniform float showUnseen;" \
         "uniform int visibilityCameraCount;" \
@@ -250,6 +256,13 @@ const char *CameraShader::m_fragShader = "" \
         "}" \
         "void main()" \
         "{" \
+        "       if (peelActive > 0.5) {" \
+        "           vec4 taken = texture2D(peelSurfaces, gl_FragCoord.xy*peelTexel);" \
+        "           if (surfaceId < 1.5 || abs(surfaceId - taken.r) < 0.5 || abs(surfaceId - taken.g) < 0.5" \
+        "               || abs(surfaceId - taken.b) < 0.5 || abs(surfaceId - taken.a) < 0.5) {" \
+        "               discard;" \
+        "           }" \
+        "       }" \
         "       vec3 normal   = normalize(worldNormal);" \
         "       vec3 light    = ambientLight;" \
         "       for (int i=0;i<MAX_SPOT_LIGHTS;i++) {" \

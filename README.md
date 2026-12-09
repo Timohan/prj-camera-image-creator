@@ -291,6 +291,16 @@ Without --silent the window uses X as before.
 the RTX 4060 when the other cards train the learner; without it the first GPU is used (not a software renderer).
 --gpu can be used only together with --takePictures --silent.
 
+# Hidden objects of the data files
+The data files have also the hidden objects of every pixel (section "HIDN" at the end, see `saveData()` of
+`src/scene/camera_image_saver.cpp`): up to 4 objects behind the visible surface of the pixel, nearest first, their
+surface numbers and the distances where the ray of the pixel enters them. The floor, the sky and the object of the
+visible surface are not hidden objects. They are found by depth peeling: after the distance and the surface pass the
+scene is drawn again once per layer, and the shader discards the floor and the surfaces that the pixel already has (the
+peel texture), so the nearest fragment is the next object. A car fully behind a cube has its class and box in the
+object list and its pixels in the hidden objects of the pixels of the cube. The learner (`--hiddenObjects`) learns them;
+the older learner and viewer read the files as before, they stop after the object list.
+
 # Writing the shapes of the cars and the people for the learner
     prj-camera-image-creator --writeModelShapes=model_shapes.bin
 
