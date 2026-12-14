@@ -301,6 +301,13 @@ peel texture), so the nearest fragment is the next object. A car fully behind a 
 object list and its pixels in the hidden objects of the pixels of the cube. The learner (`--hiddenObjects`) learns them;
 the older learner and viewer read the files as before, they stop after the object list.
 
+The data files end with the lights (section "LGHT", see `saveData()` of `src/scene/camera_image_saver.cpp`): the
+ambient light, every spot light (position, direction, inner and outer angle, color) and, of every spot light at every
+pixel, the light without the shadows and the light that the pixel gets (0-255). A shadow is where a spot light reaches
+the surface but something blocks it (a darker area of the same plane), a lit area is where the pixel gets its light (a
+brighter area of the same plane). They are rendered like the distance pass with the light pass of the shader, so they
+are of the same surface as the distance of the pixel.
+
 # Writing the shapes of the cars and the people for the learner
     prj-camera-image-creator --writeModelShapes=model_shapes.bin
 

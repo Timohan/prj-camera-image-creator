@@ -52,6 +52,9 @@
 // the hidden objects of every pixel, after the objects: "HIDN", version, count of the layers, surfaces and distances
 #define DATA_HIDDEN_MAGIC           "HIDN"
 #define DATA_HIDDEN_VERSION         1
+// the lights of the scene and the light of every pixel, after the hidden objects: "LGHT", version, the lights
+#define DATA_LIGHT_MAGIC            "LGHT"
+#define DATA_LIGHT_VERSION          1
 // texture unit of the surfaces that the peel pass of the hidden objects discards (0 the object textures, 1 the shadow
 // map, 2-9 the visibility maps)
 #define PEEL_TEXTURE_UNIT           12
@@ -172,22 +175,25 @@ CameraImageSaver::LensLimits CameraImageSaver::getLensLimits(const CameraObjectC
  */
 bool CameraImageSaver::save(const CameraObject &camera, const RenderFunction &render, float zNear, float zFar, int supersampling,
                             int cameraNumber, const std::string &imageFilename, const std::string &dataFilename,
-                            const std::vector<SurfaceObject> &objects)
+                            const std::vector<SurfaceObject> &objects, const std::vector<SpotLightConfig> &lights,
+                            const VECTOR3 &ambientLight)
 {
     cv::Mat image, distance, surface, hiddenSurfaces, hiddenDistances;
+    std::vector<cv::Mat> lightImages;
     supersampling = std::max(1, supersampling);
     CameraObject renderCamera;
     renderCamera.setup(getScaledConfig(camera.getConfig(), static_cast<float>(supersampling)), 1.0f);
+    const int lightCount = std::min(static_cast<int>(lights.size()), LIGHT_PASS_LIGHTS*LIGHT_PASS_GROUPS);
     const bool success = camera.getConfig().fisheye
-                         ? createFisheyeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface, &hiddenSurfaces,
-                                              &hiddenDistances)
-                         : createPinholeImage(renderCamera, render, zNear, zFar, &image, &distance, &surface, &hiddenSurfaces,
-                                              &hiddenDistances);
+                         ? createFisheyeImage(renderCamera, render, zNear, zFar, lightCount, &image, &distance, &surface,
+                                              &hiddenSurfaces, &hiddenDistances, &lightImages)
+                         : createPinholeImage(renderCamera, render, zNear, zFar, lightCount, &image, &distance, &surface,
+                                              &hiddenSurfaces, &hiddenDistances, &lightImages);
     if (!success) {
         return false;
     }
     if (supersampling > 1) {
-        shrinkImage(supersampling, &image, &distance, &surface, &hiddenSurfaces, &hiddenDistances);
+        shrinkImage(supersampling, &image, &distance, &surface, &hiddenSurfaces, &hiddenDistances, &lightImages);
     }
     if (!cv::imwrite(imageFilename, image)) {
         TG_ERROR_LOG("Cannot save", imageFilename);
@@ -196,7 +202,9 @@ bool CameraImageSaver::save(const CameraObject &camera, const RenderFunction &re
     if (dataFilename.empty()) {
         return true;
     }
-    return saveData(camera, cameraNumber, distance, surface, hiddenSurfaces, hiddenDistances, dataFilename, objects);
+    std::vector<SpotLightConfig> savedLights(lights.begin(), lights.begin() + lightCount);
+    return saveData(camera, cameraNumber, distance, surface, hiddenSurfaces, hiddenDistances, lightImages, dataFilename,
+                    objects, savedLights, ambientLight);
 }
 
 /*!
@@ -236,9 +244,10 @@ CameraImageSaver::ObjectClass CameraImageSaver::getObjectClass(ObjectShape shape
  * \param distance distance of every pixel, DISTANCE_SKY or DISTANCE_NO_VIEW
  * \param surface normal and surface number of every pixel (CV_32FC4)
  * \param hiddenSurfaces, hiddenDistances the hidden objects of every pixel (CV_32FC4)
+ * \param lights the light of every pixel (CV_32FC4 images, renderLights()), of the same pixel as the surface
  */
 void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances, std::vector<cv::Mat> *lights)
 {
     const int width = image->cols/supersampling;
     const int height = image->rows/supersampling;
@@ -255,6 +264,10 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
     cv::Mat smallDistance(height, width, CV_32FC1);
     cv::Mat smallSurface(height, width, CV_32FC4);
     cv::Mat smallHiddenSurfaces(height, width, CV_32FC4), smallHiddenDistances(height, width, CV_32FC4);
+    std::vector<cv::Mat> smallLights;
+    for (size_t i=0;i<lights->size();i++) {
+        smallLights.push_back(cv::Mat(height, width, CV_32FC4));
+    }
     // pixels of the block as (row, column), so the surface of the median pixel is known
     std::vector<cv::Point> block(static_cast<size_t>(supersampling*supersampling));
     const size_t median = (block.size() - 1)/2;
@@ -274,6 +287,9 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
             smallSurface.at<cv::Vec4f>(y, x) = surface->at<cv::Vec4f>(block[median]);
             smallHiddenSurfaces.at<cv::Vec4f>(y, x) = hiddenSurfaces->at<cv::Vec4f>(block[median]);
             smallHiddenDistances.at<cv::Vec4f>(y, x) = hiddenDistances->at<cv::Vec4f>(block[median]);
+            for (size_t i=0;i<lights->size();i++) {
+                smallLights[i].at<cv::Vec4f>(y, x) = (*lights)[i].at<cv::Vec4f>(block[median]);
+            }
         }
     }
     *image = smallImage;
@@ -281,6 +297,7 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
     *surface = smallSurface;
     *hiddenSurfaces = smallHiddenSurfaces;
     *hiddenDistances = smallHiddenDistances;
+    *lights = smallLights;
 }
 
 /*!
@@ -317,19 +334,33 @@ void CameraImageSaver::shrinkImage(int supersampling, cv::Mat *image, cv::Mat *d
  * of the visible surface are not hidden objects, a pixel with fewer hidden objects has surface 0 and distance 0 in the
  * other layers. The surface numbers are the same as in "SURF" and "OBJS", so a car fully behind a cube has its
  * class and box in "OBJS" and its pixels here.
+ * Then the lights: char[4] "LGHT", uint32_t version (1), uint32_t count of the spot lights, doubles: ambient light r/g/b,
+ * then of every spot light doubles: position x/y/z (mm), direction x/y/z (unit vector, where the light points to),
+ * inner angle and outer angle (degrees from the direction: full light inside the inner angle, none outside the outer
+ * angle) and color r/g/b (its strength too, 1.0/1.0/1.0 is white of the full strength), then of every spot light the
+ * uint8_t light without the shadows of every pixel row by row, then of every spot light the uint8_t light that the
+ * pixel gets of every pixel row by row (0-255 for 0.0-1.0, without the color of the light: diffuse*spot and
+ * diffuse*spot*shadow of the shader, pixels that see nothing or the sky have 0). The color of a pixel is its own color
+ * times ambient + the sum of color*light of the spot lights, so a shadow is where the light without the shadows is
+ * larger than the light that the pixel gets (a darker area of the same plane) and the light of a spot light makes a
+ * brighter area of the same plane.
  * World coordinates: x right, y up, z forward (left-handed).
  * \param camera camera object
  * \param cameraNumber number of the camera
  * \param distance distance of every pixel in opengl units, DISTANCE_SKY or DISTANCE_NO_VIEW
  * \param surface normal (rgb) and surface number (alpha) of every pixel
  * \param hiddenSurfaces, hiddenDistances the hidden objects of every pixel (CV_32FC4, 0 and -1 for none)
+ * \param lightImages the light of every pixel (renderLights())
  * \param filename full path of the data file
  * \param objects what the surface numbers are
+ * \param lights, ambientLight the lights of the scene
  * \return true on success
  */
 bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, const cv::Mat &distance, const cv::Mat &surface,
                                 const cv::Mat &hiddenSurfaces, const cv::Mat &hiddenDistances,
-                                const std::string &filename, const std::vector<SurfaceObject> &objects)
+                                const std::vector<cv::Mat> &lightImages, const std::string &filename,
+                                const std::vector<SurfaceObject> &objects, const std::vector<SpotLightConfig> &lights,
+                                const VECTOR3 &ambientLight)
 {
     std::ofstream file(filename, std::ios::binary);
     if (!file.is_open()) {
@@ -459,6 +490,34 @@ bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, co
         }
     }
 
+    file.write(DATA_LIGHT_MAGIC, 4);
+    writeUint32(DATA_LIGHT_VERSION);
+    writeUint32(static_cast<uint32_t>(lights.size()));
+    writeVector(ambientLight, 1.0);
+    for (const SpotLightConfig &light : lights) {
+        writeVector(light.position, MM_TO_OPENGL_UNIT);
+        writeVector(Math3D::Vec3Normalize(light.direction), 1.0);
+        writeDouble(light.innerAngle);
+        writeDouble(light.outerAngle);
+        writeVector(light.color, 1.0);
+    }
+    std::vector<uint8_t> lightRow(static_cast<size_t>(distance.cols));
+    for (int kind=0;kind<2;kind++) {
+        for (size_t light=0;light<lights.size();light++) {
+            const cv::Mat &values = lightImages[2*(light/LIGHT_PASS_LIGHTS) + static_cast<size_t>(kind)];
+            const int channel = static_cast<int>(light%LIGHT_PASS_LIGHTS);
+            for (int y=0;y<distance.rows;y++) {
+                for (int x=0;x<distance.cols;x++) {
+                    // pixels that see nothing or the sky get no light of the spot lights
+                    const bool hasSurface = distance.at<float>(y, x) >= 0.0f;
+                    const float value = hasSurface ? values.at<cv::Vec4f>(y, x)[channel] : 0.0f;
+                    lightRow[static_cast<size_t>(x)] = static_cast<uint8_t>(lroundf(std::max(0.0f, std::min(1.0f, value))*255.0f));
+                }
+                file.write(reinterpret_cast<const char *>(lightRow.data()), static_cast<std::streamsize>(lightRow.size()));
+            }
+        }
+    }
+
     if (!file.good()) {
         TG_ERROR_LOG("Cannot save", filename);
         return false;
@@ -473,11 +532,13 @@ bool CameraImageSaver::saveData(const CameraObject &camera, int cameraNumber, co
  * \param distance returns distance of every pixel
  * \param surface returns normal and surface number of every pixel
  * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
+ * \param lightCount, lights the spot lights and returns their light at every pixel (renderLights())
  * \return true on success
  */
 bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const RenderFunction &render,
-                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                                          cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
+                                          float zNear, float zFar, int lightCount, cv::Mat *image, cv::Mat *distance,
+                                          cv::Mat *surface, cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances,
+                                          std::vector<cv::Mat> *lights)
 {
     const CameraObjectConfig &config = camera.getConfig();
     const int width = static_cast<int>(lroundf(config.resolutionWidth));
@@ -507,7 +568,8 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
                                                                  static_cast<float>(area.height),
                                                                  zNear, zFar);
     if (!renderImage(render, projection, camera.getViewMatrix(), camera.getPosition(), zNear, zFar,
-                     area.width, area.height, image, &depth, distance, surface, hiddenSurfaces, hiddenDistances)) {
+                     area.width, area.height, lightCount, image, &depth, distance, surface, hiddenSurfaces, hiddenDistances,
+                     lights)) {
         return false;
     }
     applyDepthOfField(config, depth, image);
@@ -545,6 +607,11 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
         *surface = distortedSurface;
         *hiddenSurfaces = distortedHiddenSurfaces;
         *hiddenDistances = distortedHiddenDistances;
+        for (cv::Mat &values : *lights) {
+            cv::Mat distortedValues;
+            cv::remap(values, distortedValues, mapX, mapY, cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0, 0));
+            values = distortedValues;
+        }
     }
     return true;
 }
@@ -561,11 +628,13 @@ bool CameraImageSaver::createPinholeImage(const CameraObject &camera, const Rend
  * \param distance returns distance of every pixel
  * \param surface returns normal and surface number of every pixel
  * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
+ * \param lightCount, lights the spot lights and returns their light at every pixel (renderLights())
  * \return true on success
  */
 bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const RenderFunction &render,
-                                          float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                                          cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
+                                          float zNear, float zFar, int lightCount, cv::Mat *image, cv::Mat *distance,
+                                          cv::Mat *surface, cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances,
+                                          std::vector<cv::Mat> *lights)
 {
     const CameraObjectConfig &config = camera.getConfig();
     const int width = static_cast<int>(lroundf(config.resolutionWidth));
@@ -595,6 +664,7 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     struct Face {
         VECTOR3 direction, up, right;
         cv::Mat image, depth, distance, surface, hiddenSurfaces, hiddenDistances;
+        std::vector<cv::Mat> lights;
     };
     Face faces[6];
     const VECTOR3 faceDirections[6] = { forward, right, negative(right), negative(forward), up, negative(up) };
@@ -613,9 +683,9 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
         at.z = position.z + faceDirections[i].z;
         Matrix4x4 view;
         Math3D::MatrixLookAtLH(&view, position, at, faceUps[i]);
-        if (!renderImage(render, projection, view, position, zNear, zFar, faceSize, faceSize,
+        if (!renderImage(render, projection, view, position, zNear, zFar, faceSize, faceSize, lightCount,
                          &faces[i].image, &faces[i].depth, &faces[i].distance, &faces[i].surface,
-                         &faces[i].hiddenSurfaces, &faces[i].hiddenDistances)) {
+                         &faces[i].hiddenSurfaces, &faces[i].hiddenDistances, &faces[i].lights)) {
             return false;
         }
     }
@@ -627,6 +697,10 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     cv::Mat resultSurface(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0));
     cv::Mat resultHiddenSurfaces(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0));
     cv::Mat resultHiddenDistances(height, width, CV_32FC4, cv::Scalar(-1, -1, -1, -1));
+    std::vector<cv::Mat> resultLights;
+    for (size_t i=0;i<faces[0].lights.size();i++) {
+        resultLights.push_back(cv::Mat(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0)));
+    }
     cv::parallel_for_(cv::Range(0, height), [&](const cv::Range &rows) {
         for (int y=rows.start;y<rows.end;y++) {
             for (int x=0;x<width;x++) {
@@ -686,6 +760,9 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
                 resultSurface.at<cv::Vec4f>(y, x) = face.surface.at<cv::Vec4f>(depthRow, depthColumn);
                 resultHiddenSurfaces.at<cv::Vec4f>(y, x) = face.hiddenSurfaces.at<cv::Vec4f>(depthRow, depthColumn);
                 resultHiddenDistances.at<cv::Vec4f>(y, x) = face.hiddenDistances.at<cv::Vec4f>(depthRow, depthColumn);
+                for (size_t i=0;i<resultLights.size();i++) {
+                    resultLights[i].at<cv::Vec4f>(y, x) = face.lights[i].at<cv::Vec4f>(depthRow, depthColumn);
+                }
             }
         }
     });
@@ -695,6 +772,7 @@ bool CameraImageSaver::createFisheyeImage(const CameraObject &camera, const Rend
     *surface = resultSurface;
     *hiddenSurfaces = resultHiddenSurfaces;
     *hiddenDistances = resultHiddenDistances;
+    *lights = resultLights;
     return true;
 }
 
@@ -736,12 +814,13 @@ cv::Vec3b CameraImageSaver::sampleLinear(const cv::Mat &image, float column, flo
  * \param surface returns normal toward the position (x/y/z) and surface number (4th value) of every pixel,
  * 0 for the sky (CV_32FC4), it is rendered separately to float framebuffer
  * \param hiddenSurfaces, hiddenDistances return the hidden objects of every pixel (renderHiddenObjects())
+ * \param lightCount, lights the spot lights and returns their light at every pixel (renderLights())
  * \return true on success
  */
 bool CameraImageSaver::renderImage(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
                                    const VECTOR3 &position, float zNear, float zFar, int width, int height,
-                                   cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface,
-                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances)
+                                   int lightCount, cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface,
+                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances, std::vector<cv::Mat> *lights)
 {
     GLint oldFramebuffer, oldViewport[4], oldPackAlignment;
     GLfloat oldClearColor[4];
@@ -831,6 +910,10 @@ bool CameraImageSaver::renderImage(const RenderFunction &render, const Matrix4x4
                 if (!renderHiddenObjects(render, projection, view, position, width, height, flippedSurface,
                                          framebuffer, renderbuffers[2], renderbuffers[3], hiddenSurfaces,
                                          hiddenDistances)) {
+                    success = false;
+                }
+                if (!renderLights(render, projection, view, position, width, height, lightCount, renderbuffers[3],
+                                  lights)) {
                     success = false;
                 }
                 if (oldBlend) {
@@ -956,6 +1039,58 @@ bool CameraImageSaver::renderHiddenObjects(const RenderFunction &render, const M
     (void)framebuffer;
     cv::flip(flippedHiddenSurfaces, *hiddenSurfaces, 0);
     cv::flip(flippedHiddenDistances, *hiddenDistances, 0);
+    return success;
+}
+
+/*!
+ * \brief CameraImageSaver::renderLights
+ * renders the light of the spot lights at every pixel: the distance pass again with lightPass of the shader, so the
+ * same surfaces as the distance and the surface passes are drawn. Every group of LIGHT_PASS_LIGHTS spot lights has two
+ * passes: the light without the shadows (lightPass 1.0) and the light that the pixel gets (lightPass 2.0). The
+ * framebuffer of renderImage() is bound, the float colors are not clamped and blending is off.
+ * \param lightCount count of the spot lights (at most LIGHT_PASS_LIGHTS*LIGHT_PASS_GROUPS)
+ * \param surfaceBuffer the float RGBA renderbuffer of the surface pass
+ * \param lights returns 2*LIGHT_PASS_GROUPS images (CV_32FC4, rows from the top): of every group the light without the
+ * shadows and the light that the pixel gets of its spot lights (0 for the pixels without them)
+ * \return true on success
+ */
+bool CameraImageSaver::renderLights(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
+                                    const VECTOR3 &position, int width, int height, int lightCount, GLuint surfaceBuffer,
+                                    std::vector<cv::Mat> *lights)
+{
+    lights->clear();
+    for (int i=0;i<2*LIGHT_PASS_GROUPS;i++) {
+        lights->push_back(cv::Mat(height, width, CV_32FC4, cv::Scalar(0, 0, 0, 0)));
+    }
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    const GLint lightPass = glGetUniformLocation(static_cast<GLuint>(program), "lightPass");
+    const GLint lightPassFirst = glGetUniformLocation(static_cast<GLuint>(program), "lightPassFirst");
+    if (lightPass < 0 || lightPassFirst < 0) {
+        TG_ERROR_LOG("The shader has no light pass");
+        return false;
+    }
+    bool success = true;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, surfaceBuffer);
+    cv::Mat flipped(height, width, CV_32FC4);
+    for (int group=0;group<LIGHT_PASS_GROUPS && group*LIGHT_PASS_LIGHTS < lightCount;group++) {
+        for (int kind=0;kind<2;kind++) {
+            glUseProgram(static_cast<GLuint>(program));
+            glUniform1f(lightPass, kind == 0 ? 1.0f : 2.0f);
+            glUniform1i(lightPassFirst, group*LIGHT_PASS_LIGHTS);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            render(projection, view, &position, false);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, flipped.data);
+            cv::flip(flipped, (*lights)[static_cast<size_t>(2*group + kind)], 0);
+        }
+    }
+    if (glGetError() != GL_NO_ERROR) {
+        TG_ERROR_LOG("Rendering the light of the pixels failed");
+        success = false;
+    }
+    glUseProgram(static_cast<GLuint>(program));
+    glUniform1f(lightPass, 0.0f);
     return success;
 }
 

@@ -716,7 +716,8 @@ void BaseScene::saveCameraImages(bool withData)
         CameraObject camera;
         camera.setup(CameraImageSaver::getScaledConfig(m_listCameraObject[i].getConfig(), m_imageOutputScale), 1.0f);
         if (CameraImageSaver::save(camera, render, CAMERA_NEAR_PLANE, CAMERA_FAR_PLANE, supersampling,
-                                   i + 1, filename + ".png", withData ? filename + ".dat" : std::string(), objects)) {
+                                   i + 1, filename + ".png", withData ? filename + ".dat" : std::string(), objects,
+                                   m_listSpotLight, m_ambientLight)) {
             TG_INFO_LOG("Saved", filename + (withData ? ".png and .dat" : ".png"));
         }
     }

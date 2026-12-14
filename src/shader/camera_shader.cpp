@@ -74,6 +74,10 @@ const char *CameraShader::m_vertShader = "attribute vec3 vertex;" \
  * when distancePass is 1.0 red is the distance from distanceFrom to the pixel (float framebuffer),
  * when distancePass is 2.0 (surface pass) rgb is the normal of the surface turned toward distanceFrom
  * and alpha is surfaceId, the number of the object (float framebuffer).
+ * When lightPass is 1.0 or 2.0 in the distance pass (the light of the pixels of CameraImageSaver), rgba is the
+ * light of the spot lights lightPassFirst..lightPassFirst+3 at the pixel without the color of the light: 1.0 the
+ * light without the shadows (diffuse*spot), 2.0 the light that the pixel gets (diffuse*spot*shadow), 0 for the
+ * lights that the scene does not have.
  * When peelActive is 1.0 (the hidden objects of CameraImageSaver) the fragments of the floor (surfaceId 1) and of the
  * surfaces of peelSurfaces at the pixel (rgba, up to 4 surface numbers that are already found, -1 for none) are
  * discarded, so the nearest other object behind the visible surface is drawn.
@@ -112,6 +116,8 @@ const char *CameraShader::m_fragShader = "" \
         "uniform float distancePass;" \
         "uniform vec3 distanceFrom;" \
         "uniform float surfaceId;" \
+        "uniform float lightPass;" \
+        "uniform int lightPassFirst;" \
         "uniform float peelActive;" \
         "uniform sampler2D peelSurfaces;" \
         "uniform vec2 peelTexel;" \
@@ -265,14 +271,28 @@ const char *CameraShader::m_fragShader = "" \
         "       }" \
         "       vec3 normal   = normalize(worldNormal);" \
         "       vec3 light    = ambientLight;" \
+        "       vec4 lightValues = vec4(0.0);" \
         "       for (int i=0;i<MAX_SPOT_LIGHTS;i++) {" \
         "           if (i < lightCount) {" \
         "               vec3 toLight   = normalize(lightPosition[i]-worldPosition);" \
         "               float diffuse  = max(dot(normal, toLight), 0.0);" \
         "               float cosAngle = dot(-toLight, normalize(lightDirection[i]));" \
         "               float spot     = smoothstep(lightCosOuter[i], lightCosInner[i], cosAngle);" \
+        "               float received = 0.0;" \
         "               if (diffuse*spot > 0.0) {" \
-        "                   light      += lightColor[i]*diffuse*spot*getShadow(i, normal);" \
+        "                   received   = diffuse*spot*getShadow(i, normal);" \
+        "                   light      += lightColor[i]*received;" \
+        "               }" \
+        "               float value    = lightPass > 1.5 ? received : diffuse*spot;" \
+        "               int slot       = i - lightPassFirst;" \
+        "               if (slot == 0) {" \
+        "                   lightValues.r = value;" \
+        "               } else if (slot == 1) {" \
+        "                   lightValues.g = value;" \
+        "               } else if (slot == 2) {" \
+        "                   lightValues.b = value;" \
+        "               } else if (slot == 3) {" \
+        "                   lightValues.a = value;" \
         "               }" \
         "           }" \
         "       }" \
@@ -284,7 +304,7 @@ const char *CameraShader::m_fragShader = "" \
         "       if (distancePass > 1.5) {" \
         "           gl_FragColor = vec4(dot(normal, worldPosition - distanceFrom) > 0.0 ? -normal : normal, surfaceId);" \
         "       } else if (distancePass > 0.5) {" \
-        "           gl_FragColor = vec4(length(worldPosition - distanceFrom), 0.0, 0.0, 1.0);" \
+        "           gl_FragColor = lightPass > 0.5 ? lightValues : vec4(length(worldPosition - distanceFrom), 0.0, 0.0, 1.0);" \
         "       }" \
         "       if (hideUnseen > 0.5 && showUnseen < 0.5 && distancePass < 0.5 && !seenByAnyCamera(normal)) {" \
         "           gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);" \

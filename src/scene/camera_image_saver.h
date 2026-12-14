@@ -17,10 +17,14 @@
  * depth of field (aperture, focus distance) is simulated.
  * Distance from the camera to every pixel, camera and lens information and the surface of every pixel
  * (surface number and normal) are saved to binary data file, see saveData() for the format. The data file has
- * also the hidden objects of every pixel: up to HIDDEN_OBJECT_LAYERS objects behind the visible surface, nearest first.
+ * also the hidden objects of every pixel: up to HIDDEN_OBJECT_LAYERS objects behind the visible surface, nearest first,
+ * and the lights of the scene with the light of every spot light at every pixel (with and without the shadows).
  */
 // objects behind the visible surface of a pixel that the data file has (the hidden objects, nearest first)
 #define HIDDEN_OBJECT_LAYERS    4
+// spot lights of a light pass (rgba of the float framebuffer) and the passes of each kind, so up to 8 spot lights
+#define LIGHT_PASS_LIGHTS       4
+#define LIGHT_PASS_GROUPS       2
 
 class CameraImageSaver
 {
@@ -54,7 +58,8 @@ public:
 
     static bool save(const CameraObject &camera, const RenderFunction &render, float zNear, float zFar, int supersampling,
                      int cameraNumber, const std::string &imageFilename, const std::string &dataFilename,
-                     const std::vector<SurfaceObject> &objects);
+                     const std::vector<SurfaceObject> &objects, const std::vector<SpotLightConfig> &lights,
+                     const VECTOR3 &ambientLight);
     static CameraObjectConfig getScaledConfig(const CameraObjectConfig &config, float scale);
     // the part of the view of the camera that has pixels in its saved image
     struct LensLimits {
@@ -67,26 +72,35 @@ public:
 private:
     // the hidden objects of the pixels: hiddenSurfaces has the surface numbers of the HIDDEN_OBJECT_LAYERS objects behind
     // the visible surface (CV_32FC4, nearest first, 0 for none), hiddenDistances their distances (opengl units, -1 for none)
+    // the light of the pixels: lights has 2*LIGHT_PASS_GROUPS images (CV_32FC4), of every group of LIGHT_PASS_LIGHTS
+    // spot lights the light without the shadows and the light that the pixel gets (renderLights())
     static bool createPinholeImage(const CameraObject &camera, const RenderFunction &render,
-                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
+                                   float zNear, float zFar, int lightCount, cv::Mat *image, cv::Mat *distance,
+                                   cv::Mat *surface, cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances,
+                                   std::vector<cv::Mat> *lights);
     static bool createFisheyeImage(const CameraObject &camera, const RenderFunction &render,
-                                   float zNear, float zFar, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                                   cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
+                                   float zNear, float zFar, int lightCount, cv::Mat *image, cv::Mat *distance,
+                                   cv::Mat *surface, cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances,
+                                   std::vector<cv::Mat> *lights);
     static bool renderImage(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
-                            const VECTOR3 &position, float zNear, float zFar, int width, int height,
+                            const VECTOR3 &position, float zNear, float zFar, int width, int height, int lightCount,
                             cv::Mat *image, cv::Mat *depth, cv::Mat *distance, cv::Mat *surface,
-                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
+                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances, std::vector<cv::Mat> *lights);
+    static bool renderLights(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
+                             const VECTOR3 &position, int width, int height, int lightCount, GLuint surfaceBuffer,
+                             std::vector<cv::Mat> *lights);
     static bool renderHiddenObjects(const RenderFunction &render, const Matrix4x4 &projection, const Matrix4x4 &view,
                                     const VECTOR3 &position, int width, int height, const cv::Mat &flippedSurface,
                                     GLuint framebuffer, GLuint distanceBuffer, GLuint surfaceBuffer,
                                     cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
     static bool saveData(const CameraObject &camera, int cameraNumber, const cv::Mat &distance, const cv::Mat &surface,
                          const cv::Mat &hiddenSurfaces, const cv::Mat &hiddenDistances,
-                         const std::string &filename, const std::vector<SurfaceObject> &objects);
+                         const std::vector<cv::Mat> &lightImages, const std::string &filename,
+                         const std::vector<SurfaceObject> &objects, const std::vector<SpotLightConfig> &lights,
+                         const VECTOR3 &ambientLight);
     static cv::Vec3b sampleLinear(const cv::Mat &image, float column, float row);
     static void shrinkImage(int supersampling, cv::Mat *image, cv::Mat *distance, cv::Mat *surface,
-                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances);
+                            cv::Mat *hiddenSurfaces, cv::Mat *hiddenDistances, std::vector<cv::Mat> *lights);
     static void applyDepthOfField(const CameraObjectConfig &config, const cv::Mat &depth, cv::Mat *image);
     static cv::TermCriteria getUndistortCriteria();
     static cv::Rect getDistortedArea(const cv::Mat &cameraMatrix, const cv::Mat &distortion, int width, int height);
